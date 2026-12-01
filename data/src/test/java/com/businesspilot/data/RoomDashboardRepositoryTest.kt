@@ -69,17 +69,21 @@ class RoomDashboardRepositoryTest {
             override fun observeInvoicesForClient(clientId: String): Flow<List<InvoiceWithClient>> = flowOf(emptyList())
             override fun observeInvoiceById(invoiceId: String): Flow<InvoiceWithClient?> = flowOf(null)
             override suspend fun getInvoiceById(invoiceId: String): InvoiceEntity? = null
+            override suspend fun getAllInvoices(): List<InvoiceEntity> = emptyList()
+            override suspend fun countInvoiceNumber(invoiceNumber: String, excludeInvoiceId: String?): Int = 0
             override suspend fun insertInvoice(invoice: InvoiceEntity) {}
             override suspend fun insertInvoices(invoices: List<InvoiceEntity>) {}
+            override suspend fun updateInvoicePaidStatus(invoiceId: String, isPaid: Boolean) {}
+            override suspend fun deleteAllInvoices() {}
         }
 
         val dashboardRepo = RoomDashboardRepository(fakeInvoiceDao, fakeSettingsRepo)
         val summary = dashboardRepo.getDashboardSummary().first()
 
-        assertEquals("$1500", summary.outstandingAmount)
-        assertEquals("$1000", summary.overdueAmount)
+        assertEquals("$1,500", summary.outstandingAmount)
+        assertEquals("$1,000", summary.overdueAmount)
         assertEquals("$500", summary.dueSoonAmount)
-        assertEquals("$2000", summary.paidAmount)
+        assertEquals("$2,000", summary.paidAmount)
         assertEquals("1", summary.oldestOverdueInvoiceId)
         assertEquals(3, summary.activities.size)
         assertEquals(InvoiceStatus.OVERDUE, summary.activities[0].status)

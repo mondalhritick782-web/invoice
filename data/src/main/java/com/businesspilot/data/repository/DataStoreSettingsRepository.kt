@@ -37,7 +37,7 @@ class DataStoreSettingsRepository(
             UserSettings(
                 businessName = prefs[Keys.BUSINESS_NAME] ?: "ABC Studio",
                 senderName = prefs[Keys.SENDER_NAME] ?: "John Smith",
-                senderEmail = prefs[Keys.SENDER_EMAIL] ?: "john@abcstudio.com",
+                senderEmail = prefs[Keys.SENDER_EMAIL] ?: "",
                 defaultCurrencySymbol = prefs[Keys.DEFAULT_CURRENCY] ?: "$ USD",
                 defaultReminderTone = tone,
                 autoAttachSignature = prefs[Keys.AUTO_ATTACH_SIGNATURE] ?: true,

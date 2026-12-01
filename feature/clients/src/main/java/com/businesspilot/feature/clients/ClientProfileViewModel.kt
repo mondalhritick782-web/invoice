@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 class ClientProfileViewModel(
     private val clientId: String = "client_abc",
@@ -29,18 +30,43 @@ class ClientProfileViewModel(
             initialValue = ClientProfileUiState.Loading
         )
 
-    val clientsListUiState: StateFlow<ClientsListUiState> = repository.observeClients()
-        .map { clients ->
-            ClientsListUiState.Success(clients) as ClientsListUiState
+    fun updateClient(
+        companyName: String,
+        phone: String,
+        email: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            if (companyName.isBlank()) {
+                onError("Client name is required")
+                return@launch
+            }
+            val result = repository.updateClient(
+                clientId = clientId,
+                companyName = companyName,
+                phone = phone,
+                email = email
+            )
+            result.fold(
+                onSuccess = { onSuccess() },
+                onFailure = { error -> onError(error.message ?: "Failed to update client") }
+            )
         }
-        .catch { throwable ->
-            emit(ClientsListUiState.Error(throwable.message ?: "Failed to load clients."))
+    }
+
+    fun deleteClient(
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = repository.deleteClient(clientId)
+            result.fold(
+                onSuccess = { onSuccess() },
+                onFailure = { error -> onError(error.message ?: "Failed to delete client") }
+            )
         }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = ClientsListUiState.Loading
-        )
+    }
 
     class Factory(
         private val clientId: String = "client_abc",

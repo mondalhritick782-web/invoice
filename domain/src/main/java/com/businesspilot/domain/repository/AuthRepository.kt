@@ -7,8 +7,6 @@ import kotlinx.coroutines.flow.Flow
 interface AuthRepository {
     fun observeAuthState(): Flow<AuthState>
     suspend fun getCurrentUser(): AuthUser?
-    suspend fun signInWithEmail(email: String, password: String): Result<AuthUser>
-    suspend fun signUpWithEmail(email: String, password: String): Result<AuthUser>
-    suspend fun sendPasswordResetEmail(email: String): Result<Unit>
+    suspend fun signInWithGoogleIdToken(idToken: String, rawNonce: String? = null): Result<AuthUser>
     suspend fun signOut(): Result<Unit>
 }

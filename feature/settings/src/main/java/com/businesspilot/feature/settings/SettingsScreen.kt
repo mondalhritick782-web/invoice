@@ -1,19 +1,26 @@
 package com.businesspilot.feature.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +30,8 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -31,8 +40,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -42,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,10 +66,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.businesspilot.domain.model.ReminderTone
 import kotlinx.coroutines.launch
@@ -65,16 +80,21 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsRoute(
     viewModel: SettingsViewModel,
+    showDebugTools: Boolean = false,
     onSignOutClick: () -> Unit = {},
+    onSyncNowClick: () -> Unit = {},
+    onTestNotificationClick: () -> Unit = {},
     onNavTabSelected: (String) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     SettingsScreen(
         uiState = uiState,
+        showDebugTools = showDebugTools,
         onBusinessNameChanged = viewModel::onBusinessNameChanged,
         onSenderNameChanged = viewModel::onSenderNameChanged,
         onSenderEmailChanged = viewModel::onSenderEmailChanged,
+        onPaymentDetailsChanged = viewModel::onPaymentDetailsChanged,
         onCurrencySelected = viewModel::onCurrencySelected,
         onReminderToneSelected = viewModel::onReminderToneSelected,
         onAutoAttachSignatureToggled = viewModel::onAutoAttachSignatureToggled,
@@ -82,6 +102,8 @@ fun SettingsRoute(
         onSaveSettingsClick = viewModel::saveSettings,
         onClearUserMessage = viewModel::clearUserMessage,
         onSignOutClick = onSignOutClick,
+        onSyncNowClick = onSyncNowClick,
+        onTestNotificationClick = onTestNotificationClick,
         onNavTabSelected = onNavTabSelected
     )
 }
@@ -89,9 +111,11 @@ fun SettingsRoute(
 @Composable
 fun SettingsScreen(
     uiState: SettingsUiState,
+    showDebugTools: Boolean = false,
     onBusinessNameChanged: (String) -> Unit = {},
     onSenderNameChanged: (String) -> Unit = {},
     onSenderEmailChanged: (String) -> Unit = {},
+    onPaymentDetailsChanged: (String) -> Unit = {},
     onCurrencySelected: (String) -> Unit = {},
     onReminderToneSelected: (ReminderTone) -> Unit = {},
     onAutoAttachSignatureToggled: (Boolean) -> Unit = {},
@@ -99,11 +123,44 @@ fun SettingsScreen(
     onSaveSettingsClick: () -> Unit = {},
     onClearUserMessage: () -> Unit = {},
     onSignOutClick: () -> Unit = {},
+    onSyncNowClick: () -> Unit = {},
+    onTestNotificationClick: () -> Unit = {},
     onNavTabSelected: (String) -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf("Settings") }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    var showSignOutDialog by remember { mutableStateOf(false) }
+    var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            pendingNotificationAction?.invoke()
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("Notification permission denied")
+            }
+            onOverdueNotificationToggled(false)
+        }
+        pendingNotificationAction = null
+    }
+
+    fun requestNotificationPermissionIfNeeded(onGranted: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                onGranted()
+            } else {
+                pendingNotificationAction = onGranted
+                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else {
+            onGranted()
+        }
+    }
 
     LaunchedEffect(uiState.userMessage) {
         if (!uiState.userMessage.isNullOrBlank()) {
@@ -112,6 +169,48 @@ fun SettingsScreen(
                 onClearUserMessage()
             }
         }
+    }
+
+    if (showSignOutDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutDialog = false },
+            title = {
+                Text(
+                    text = "Sign Out?",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF111827)
+                )
+            },
+            text = {
+                Text(
+                    text = "Local data on this device will be cleared. Your synced invoices and clients remain safely backed up in your account.",
+                    fontSize = 14.sp,
+                    color = Color(0xFF4B5563)
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutDialog = false
+                        onSignOutClick()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFDC2626),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Sign Out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutDialog = false }) {
+                    Text("Cancel", color = Color(0xFF4B5563))
+                }
+            },
+            containerColor = Color.White,
+            shape = RoundedCornerShape(16.dp)
+        )
     }
 
     Scaffold(
@@ -131,6 +230,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -156,12 +256,14 @@ fun SettingsScreen(
                     businessName = uiState.businessName,
                     senderName = uiState.senderName,
                     senderEmail = uiState.senderEmail,
+                    paymentDetails = uiState.paymentDetails,
                     onBusinessNameChanged = onBusinessNameChanged,
                     onSenderNameChanged = onSenderNameChanged,
-                    onSenderEmailChanged = onSenderEmailChanged
+                    onSenderEmailChanged = onSenderEmailChanged,
+                    onPaymentDetailsChanged = onPaymentDetailsChanged
                 )
 
-                AiBillingPreferencesCard(
+                BillingPreferencesCard(
                     selectedCurrency = uiState.defaultCurrencySymbol,
                     selectedTone = uiState.defaultReminderTone,
                     autoAttachSignature = uiState.autoAttachSignature,
@@ -169,52 +271,6 @@ fun SettingsScreen(
                     onReminderToneSelected = onReminderToneSelected,
                     onAutoAttachSignatureToggled = onAutoAttachSignatureToggled
                 )
-
-                NotificationsAppInfoCard(
-                    overdueNotificationEnabled = uiState.overdueNotificationEnabled,
-                    onOverdueNotificationToggled = onOverdueNotificationToggled
-                )
-
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, Color(0xFFE5E7EB), RoundedCornerShape(16.dp)),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color.White)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .padding(16.dp)
-                            .fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "ACCOUNT",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF6B7280),
-                            letterSpacing = 0.8.sp
-                        )
-
-                        Button(
-                            onClick = onSignOutClick,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(44.dp),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFDC2626),
-                                contentColor = Color.White
-                            )
-                        ) {
-                            Text(
-                                text = "Sign Out",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
 
                 Button(
                     onClick = onSaveSettingsClick,
@@ -244,6 +300,149 @@ fun SettingsScreen(
                         )
                     }
                 }
+
+                NotificationsAppInfoCard(
+                    overdueNotificationEnabled = uiState.overdueNotificationEnabled,
+                    showDebugTools = showDebugTools,
+                    onOverdueNotificationToggled = { enabled ->
+                        if (enabled) {
+                            requestNotificationPermissionIfNeeded {
+                                onOverdueNotificationToggled(true)
+                            }
+                        } else {
+                            onOverdueNotificationToggled(false)
+                        }
+                    },
+                    onTestNotificationClick = {
+                        requestNotificationPermissionIfNeeded {
+                            onTestNotificationClick()
+                        }
+                    }
+                )
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFFE5E7EB), RoundedCornerShape(16.dp)),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "ACCOUNT",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF6B7280),
+                            letterSpacing = 0.8.sp
+                        )
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = uiState.accountName ?: "Google User",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF111827)
+                            )
+                            if (!uiState.accountEmail.isNullOrBlank()) {
+                                Text(
+                                    text = uiState.accountEmail,
+                                    fontSize = 13.sp,
+                                    color = Color(0xFF6B7280)
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = Color(0xFFE5E7EB))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "CLOUD SYNC",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF6B7280),
+                                    letterSpacing = 0.8.sp
+                                )
+                                Text(
+                                    text = if (uiState.isSyncing) "Syncing..." else (uiState.lastSyncedText ?: "Not synced yet"),
+                                    fontSize = 13.sp,
+                                    color = Color(0xFF6B7280)
+                                )
+                            }
+
+                            Button(
+                                onClick = onSyncNowClick,
+                                enabled = !uiState.isSyncing,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF1E1B4B),
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                if (uiState.isSyncing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = Color.White,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Sync Now",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!uiState.syncError.isNullOrBlank()) {
+                            Text(
+                                text = uiState.syncError,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFFDC2626),
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+
+                        Button(
+                            onClick = { showSignOutDialog = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFDC2626),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text(
+                                text = "Sign Out",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Invoice Chaser · Version 1.0.0",
+                    fontSize = 12.sp,
+                    color = Color(0xFF9CA3AF),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 16.dp)
+                )
             }
         }
     }
@@ -254,9 +453,11 @@ private fun BusinessProfileCard(
     businessName: String,
     senderName: String,
     senderEmail: String,
+    paymentDetails: String,
     onBusinessNameChanged: (String) -> Unit,
     onSenderNameChanged: (String) -> Unit,
-    onSenderEmailChanged: (String) -> Unit
+    onSenderEmailChanged: (String) -> Unit,
+    onPaymentDetailsChanged: (String) -> Unit
 ) {
     Card(
         modifier = Modifier
@@ -294,7 +495,7 @@ private fun BusinessProfileCard(
             OutlinedTextField(
                 value = senderName,
                 onValueChange = onSenderNameChanged,
-                label = { Text("Your Name (Email Signature)") },
+                label = { Text("Your Name (Signature)") },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -314,12 +515,25 @@ private fun BusinessProfileCard(
                     unfocusedBorderColor = Color(0xFFE5E7EB)
                 )
             )
+
+            OutlinedTextField(
+                value = paymentDetails,
+                onValueChange = onPaymentDetailsChanged,
+                label = { Text("Payment Details (UPI ID, Bank info, or Link)") },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Color(0xFF1E1B4B),
+                    unfocusedBorderColor = Color(0xFFE5E7EB)
+                )
+            )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AiBillingPreferencesCard(
+private fun BillingPreferencesCard(
     selectedCurrency: String,
     selectedTone: ReminderTone,
     autoAttachSignature: Boolean,
@@ -327,8 +541,6 @@ private fun AiBillingPreferencesCard(
     onReminderToneSelected: (ReminderTone) -> Unit,
     onAutoAttachSignatureToggled: (Boolean) -> Unit
 ) {
-    val currencies = listOf("$ USD", "₹ INR", "€ EUR", "£ GBP")
-
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -343,7 +555,7 @@ private fun AiBillingPreferencesCard(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "AI & BILLING",
+                text = "BILLING & TEMPLATES",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFF6B7280),
@@ -357,32 +569,37 @@ private fun AiBillingPreferencesCard(
                     color = Color(0xFF374151),
                     modifier = Modifier.padding(bottom = 6.dp)
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    currencies.forEach { currency ->
-                        val isSelected = currency == selectedCurrency || (currency.startsWith("$") && selectedCurrency == "$")
-                        val backgroundColor = if (isSelected) Color(0xFF1E1B4B) else Color(0xFFE5E7EB)
-                        val textColor = if (isSelected) Color.White else Color(0xFF1F2937)
 
-                        Surface(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { onCurrencySelected(currency) },
-                            shape = CircleShape,
-                            color = backgroundColor
-                        ) {
-                            Text(
-                                text = currency,
-                                fontSize = 13.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = textColor,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                            )
-                        }
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF1E1B4B)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = selectedCurrency.ifBlank { "USD $" },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "Locked",
+                            tint = Color.White.copy(alpha = 0.8f),
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Chosen during onboarding (cannot be changed)",
+                    fontSize = 12.sp,
+                    color = Color(0xFF6B7280)
+                )
             }
 
             Column {
@@ -392,10 +609,11 @@ private fun AiBillingPreferencesCard(
                     color = Color(0xFF374151),
                     modifier = Modifier.padding(bottom = 6.dp)
                 )
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(ReminderTone.entries.toTypedArray()) { tone ->
+                    ReminderTone.entries.forEach { tone ->
                         val isSelected = tone == selectedTone
                         val backgroundColor = if (isSelected) Color(0xFF1E1B4B) else Color(0xFFE5E7EB)
                         val textColor = if (isSelected) Color.White else Color(0xFF1F2937)
@@ -427,7 +645,7 @@ private fun AiBillingPreferencesCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Include signature in AI emails",
+                    text = "Include signature in reminders",
                     fontSize = 14.sp,
                     color = Color(0xFF111827)
                 )
@@ -448,7 +666,9 @@ private fun AiBillingPreferencesCard(
 @Composable
 private fun NotificationsAppInfoCard(
     overdueNotificationEnabled: Boolean,
-    onOverdueNotificationToggled: (Boolean) -> Unit
+    showDebugTools: Boolean,
+    onOverdueNotificationToggled: (Boolean) -> Unit,
+    onTestNotificationClick: () -> Unit
 ) {
     Card(
         modifier = Modifier
@@ -478,14 +698,14 @@ private fun NotificationsAppInfoCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Overdue invoice alerts",
+                        text = "Daily Overdue Reminders",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color(0xFF111827)
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Get notified when an invoice passes its due date",
+                        text = "Get notified daily about overdue client invoices",
                         fontSize = 12.sp,
                         color = Color(0xFF6B7280)
                     )
@@ -501,24 +721,22 @@ private fun NotificationsAppInfoCard(
                 )
             }
 
-            HorizontalDivider(color = Color(0xFFE5E7EB))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "App Version",
-                    fontSize = 14.sp,
-                    color = Color(0xFF374151)
-                )
-                Text(
-                    text = "1.0.0",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF6B7280)
-                )
+            if (showDebugTools) {
+                OutlinedButton(
+                    onClick = onTestNotificationClick,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = Color(0xFF1E1B4B)
+                    ),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE5E7EB))
+                ) {
+                    Text(
+                        text = "Test Overdue Notification",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
     }
@@ -538,6 +756,7 @@ private fun SettingsNavigationBar(
 
     NavigationBar(
         containerColor = Color.White,
+        windowInsets = NavigationBarDefaults.windowInsets,
         tonalElevation = 8.dp
     ) {
         items.forEach { item ->

@@ -13,7 +13,7 @@ class FakeSettingsRepository : SettingsRepository {
         UserSettings(
             businessName = "ABC Studio",
             senderName = "John Smith",
-            senderEmail = "john@abcstudio.com",
+            senderEmail = "",
             defaultCurrencySymbol = "$ USD",
             defaultReminderTone = ReminderTone.PROFESSIONAL,
             autoAttachSignature = true,

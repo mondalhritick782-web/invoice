@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.businesspilot.domain.model.InvoiceFilter
+import com.businesspilot.domain.model.InvoiceListItem
 import com.businesspilot.domain.model.InvoiceStatus
 import com.businesspilot.domain.repository.FakeInvoiceRepository
 import com.businesspilot.domain.repository.InvoiceRepository
@@ -27,29 +28,33 @@ class InvoicesViewModel(
         selectedFilter,
         searchQuery
     ) { rawInvoices, filter, query ->
-        val filtered = rawInvoices.filter { item ->
+        val trimmedQuery = query.trim()
+
+        val matching = rawInvoices.filter { item ->
             val matchesFilter = when (filter) {
                 InvoiceFilter.ALL -> true
                 InvoiceFilter.OVERDUE -> item.status == InvoiceStatus.OVERDUE
-                InvoiceFilter.DUE_SOON -> item.status == InvoiceStatus.DUE_SOON
+                InvoiceFilter.DUE_SOON -> item.status == InvoiceStatus.DUE_SOON || item.status == InvoiceStatus.UNPAID
                 InvoiceFilter.PAID -> item.status == InvoiceStatus.PAID
             }
 
-            val matchesQuery = query.isBlank() ||
-                    item.invoiceNumber.contains(query, ignoreCase = true) ||
-                    item.clientName.contains(query, ignoreCase = true)
+            val matchesQuery = trimmedQuery.isBlank() ||
+                    item.invoiceNumber.contains(trimmedQuery, ignoreCase = true) ||
+                    item.clientName.contains(trimmedQuery, ignoreCase = true)
 
             matchesFilter && matchesQuery
         }
 
-        if (filtered.isEmpty()) {
+        val sorted = sortInvoices(matching, filter)
+
+        if (sorted.isEmpty()) {
             InvoicesUiState.EmptyFilterResult(
                 selectedFilter = filter,
                 searchQuery = query
             )
         } else {
             InvoicesUiState.Success(
-                invoices = filtered,
+                invoices = sorted,
                 selectedFilter = filter,
                 searchQuery = query
             )
@@ -82,6 +87,44 @@ class InvoicesViewModel(
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return InvoicesViewModel(initialFilter, repository) as T
+        }
+    }
+
+    companion object {
+        fun sortInvoices(invoices: List<InvoiceListItem>, filter: InvoiceFilter): List<InvoiceListItem> {
+            val overdueComparator = compareBy<InvoiceListItem> { it.dueDateEpochMillis }
+                .thenBy { extractInvoiceNumber(it.invoiceNumber) }
+
+            val upcomingComparator = compareBy<InvoiceListItem> { it.dueDateEpochMillis }
+                .thenBy { extractInvoiceNumber(it.invoiceNumber) }
+
+            val paidComparator = compareByDescending<InvoiceListItem> { it.updatedAtEpochMillis }
+                .thenByDescending { extractInvoiceNumber(it.invoiceNumber) }
+
+            return when (filter) {
+                InvoiceFilter.ALL -> {
+                    val overdue = invoices.filter { it.status == InvoiceStatus.OVERDUE }
+                        .sortedWith(overdueComparator)
+                    val upcoming = invoices.filter { it.status == InvoiceStatus.DUE_SOON || it.status == InvoiceStatus.UNPAID }
+                        .sortedWith(upcomingComparator)
+                    val paid = invoices.filter { it.status == InvoiceStatus.PAID }
+                        .sortedWith(paidComparator)
+                    overdue + upcoming + paid
+                }
+                InvoiceFilter.OVERDUE -> {
+                    invoices.sortedWith(overdueComparator)
+                }
+                InvoiceFilter.DUE_SOON -> {
+                    invoices.sortedWith(upcomingComparator)
+                }
+                InvoiceFilter.PAID -> {
+                    invoices.sortedWith(paidComparator)
+                }
+            }
+        }
+
+        private fun extractInvoiceNumber(invoiceNumber: String): Int {
+            return invoiceNumber.replace("[^0-9]".toRegex(), "").toIntOrNull() ?: 0
         }
     }
 }

@@ -1,6 +1,8 @@
 package com.businesspilot.feature.auth
 
+import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.businesspilot.domain.model.AuthState
+import com.businesspilot.domain.model.AuthUser
 import com.businesspilot.domain.repository.FakeAuthRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -10,9 +12,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -40,81 +41,52 @@ class AuthViewModelTest {
         testDispatcher.scheduler.advanceUntilIdle()
         val state = viewModel.uiState.value
         assertEquals(AuthState.Unauthenticated, state.authState)
-        assertEquals("", state.emailInput)
-        assertEquals("", state.passwordInput)
     }
 
     @Test
-    fun signIn_withValidCredentials_updatesAuthStateToAuthenticated() = runTest {
-        viewModel.onEmailChanged("test@example.com")
-        viewModel.onPasswordChanged("password123")
-
-        viewModel.signIn()
+    fun onGoogleIdTokenReceived_success_updatesStateToAuthenticated() = runTest {
+        viewModel.onGoogleIdTokenReceived("valid_google_id_token")
         testDispatcher.scheduler.advanceUntilIdle()
 
         val state = viewModel.uiState.value
-        assertTrue(state.authState is AuthState.Authenticated)
-        val user = (state.authState as AuthState.Authenticated).user
-        assertEquals("test@example.com", user.email)
-        assertEquals("Signed in successfully!", state.successMessage)
-        assertNull(state.errorMessage)
-    }
-
-    @Test
-    fun signIn_withEmptyCredentials_showsError() = runTest {
-        viewModel.onEmailChanged("")
-        viewModel.onPasswordChanged("")
-
-        viewModel.signIn()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        val state = viewModel.uiState.value
-        assertEquals("Email and password cannot be empty.", state.errorMessage)
-    }
-
-    @Test
-    fun signUp_withMismatchedPasswords_showsError() = runTest {
-        viewModel.onEmailChanged("test@example.com")
-        viewModel.onPasswordChanged("password123")
-        viewModel.onConfirmPasswordChanged("different123")
-
-        viewModel.signUp()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        val state = viewModel.uiState.value
-        assertEquals("Passwords do not match.", state.errorMessage)
-    }
-
-    @Test
-    fun signUp_withValidDetails_createsAccount() = runTest {
-        viewModel.onEmailChanged("test@example.com")
-        viewModel.onPasswordChanged("password123")
-        viewModel.onConfirmPasswordChanged("password123")
-
-        viewModel.signUp()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        val state = viewModel.uiState.value
-        assertTrue(state.authState is AuthState.Authenticated)
+        assertFalse(state.isLoading)
         assertNotNull(state.successMessage)
+        assertEquals(
+            AuthState.Authenticated(
+                AuthUser(
+                    id = "user_google_123",
+                    email = "google.user@example.com",
+                    displayName = "Google User",
+                    avatarUrl = null
+                )
+            ),
+            state.authState
+        )
     }
 
     @Test
-    fun resetPassword_withValidEmail_sendsResetEmail() = runTest {
-        viewModel.onEmailChanged("test@example.com")
-
-        viewModel.resetPassword()
+    fun onGoogleIdTokenReceived_failure_setsErrorMessage() = runTest {
+        viewModel.onGoogleIdTokenReceived("error_token")
         testDispatcher.scheduler.advanceUntilIdle()
 
         val state = viewModel.uiState.value
-        assertEquals("Password reset email sent to test@example.com", state.successMessage)
+        assertFalse(state.isLoading)
+        assertEquals("Google Sign-In failed.", state.errorMessage)
+    }
+
+    @Test
+    fun onGoogleSignInError_cancellation_setsCancelledErrorMessage() = runTest {
+        viewModel.onGoogleSignInError(GetCredentialCancellationException("Cancelled"))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse(state.isLoading)
+        assertEquals("Sign-in was cancelled.", state.errorMessage)
     }
 
     @Test
     fun signOut_resetsAuthStateToUnauthenticated() = runTest {
-        viewModel.onEmailChanged("test@example.com")
-        viewModel.onPasswordChanged("password123")
-        viewModel.signIn()
+        viewModel.onGoogleIdTokenReceived("valid_google_id_token")
         testDispatcher.scheduler.advanceUntilIdle()
 
         viewModel.signOut()

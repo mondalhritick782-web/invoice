@@ -7,7 +7,8 @@ import androidx.room.PrimaryKey
 data class ClientEntity(
     @PrimaryKey val clientId: String,
     val companyName: String,
-    val contactPerson: String,
-    val email: String,
+    val contactPerson: String = "",
+    val email: String = "",
+    val phone: String = "",
     val createdAtMillis: Long = System.currentTimeMillis()
 )

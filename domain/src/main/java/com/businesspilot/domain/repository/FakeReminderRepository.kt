@@ -6,9 +6,13 @@ import com.businesspilot.domain.model.InvoiceStatus
 import com.businesspilot.domain.model.ReminderTone
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 
-class FakeReminderRepository : ReminderRepository {
+class FakeReminderRepository(
+    private val userProfileRepository: UserProfileRepository? = null,
+    private val settingsRepository: SettingsRepository? = null
+) : ReminderRepository {
 
     private val invoiceDetailsMap = MutableStateFlow(
         mapOf(
@@ -59,7 +63,7 @@ class FakeReminderRepository : ReminderRepository {
     }
 
     override suspend fun generateReminder(invoiceId: String, tone: ReminderTone): Result<GeneratedReminder> {
-        val detail = invoiceDetailsMap.value[invoiceId] ?: InvoiceDetail(
+        val detail = observeInvoiceDetail(invoiceId).firstOrNull() ?: InvoiceDetail(
             invoiceId = invoiceId,
             invoiceNumber = "INVOICE #$invoiceId",
             clientId = "client_default",
@@ -72,33 +76,50 @@ class FakeReminderRepository : ReminderRepository {
             status = InvoiceStatus.OVERDUE
         )
 
-        val reminder = when (tone) {
-            ReminderTone.FRIENDLY -> GeneratedReminder(
-                tone = tone,
-                subject = "Quick check-in regarding ${detail.invoiceNumber}",
-                body = "Hi ${detail.clientContactName},\n\nHope you're having a great week! Just following up on ${detail.invoiceNumber} for ${detail.formattedAmount} which was due on ${detail.dueDateFormatted}.\n\nCould you please confirm when payment will be processed? Thanks so much!\n\nBest regards,\nYour Accounts Team"
-            )
-            ReminderTone.PROFESSIONAL -> GeneratedReminder(
-                tone = tone,
-                subject = "Payment Reminder: ${detail.invoiceNumber} - ${detail.clientName}",
-                body = "Dear ${detail.clientContactName},\n\nThis is a friendly reminder that ${detail.invoiceNumber} (${detail.formattedAmount}) was due on ${detail.dueDateFormatted} and is currently ${detail.daysOverdue} days overdue.\n\nPlease let us know when we can expect payment or if you need another copy of the invoice.\n\nBest regards,\nYour Finance Team"
-            )
-            ReminderTone.FIRM -> GeneratedReminder(
-                tone = tone,
-                subject = "URGENT: Overdue ${detail.invoiceNumber} (${detail.formattedAmount})",
-                body = "Dear ${detail.clientContactName},\n\nWe have not yet received payment for ${detail.invoiceNumber} (${detail.formattedAmount}), which is now ${detail.daysOverdue} days past due.\n\nPlease submit payment today to avoid any interruption to services or late fees.\n\nSincerely,\nAccounts Receivable"
-            )
-            ReminderTone.FINAL_REMINDER -> GeneratedReminder(
-                tone = tone,
-                subject = "FINAL NOTICE: Overdue Payment for ${detail.invoiceNumber}",
-                body = "FINAL REMINDER\n\nDear ${detail.clientContactName},\n\n${detail.invoiceNumber} (${detail.formattedAmount}) is now ${detail.daysOverdue} days overdue. This is our final attempt to resolve this matter directly.\n\nPlease settle this balance immediately to prevent further collection actions.\n\nRegards,\nFinance Management"
-            )
+        val profile = userProfileRepository?.observeProfile()?.firstOrNull()
+        val paymentDetails = profile?.paymentDetails?.trim().orEmpty()
+        val paymentBlock = if (paymentDetails.isNotBlank()) "\n\nPayment Details:\n$paymentDetails" else ""
+        val sender = profile?.fullName?.ifBlank { "John Smith" } ?: "John Smith"
+        val business = profile?.businessName?.ifBlank { "ABC Studio" } ?: "ABC Studio"
+        val signature = "$paymentBlock\n\nBest regards,\n$sender\n$business"
+
+        val baseMessage = when (tone) {
+            ReminderTone.FRIENDLY -> "Hi ${detail.clientContactName},\n\nHope you're having a great week! Just following up on ${detail.invoiceNumber} for ${detail.formattedAmount} which was due on ${detail.dueDateFormatted}.\n\nCould you please confirm when payment will be processed? Thanks so much!"
+            ReminderTone.PROFESSIONAL -> "Dear ${detail.clientContactName},\n\nThis is a friendly reminder that ${detail.invoiceNumber} (${detail.formattedAmount}) was due on ${detail.dueDateFormatted} and is currently ${detail.daysOverdue} days overdue.\n\nPlease let us know when we can expect payment or if you need another copy of the invoice."
+            ReminderTone.FIRM -> "Dear ${detail.clientContactName},\n\nWe have not yet received payment for ${detail.invoiceNumber} (${detail.formattedAmount}), which is now ${detail.daysOverdue} days past due.\n\nPlease submit payment today to avoid any interruption to services or late fees."
+            ReminderTone.FINAL_REMINDER -> "FINAL REMINDER\n\nDear ${detail.clientContactName},\n\n${detail.invoiceNumber} (${detail.formattedAmount}) is now ${detail.daysOverdue} days overdue. This is our final attempt to resolve this matter directly.\n\nPlease settle this balance immediately to prevent further collection actions."
+            ReminderTone.NEW_INVOICE_CREATED -> "Hi ${detail.clientContactName},\n\nA new invoice ${detail.invoiceNumber} for ${detail.formattedAmount} has been created, due on ${detail.dueDateFormatted}.\n\nThank you for your business!"
         }
+
+        val message = "$baseMessage$signature"
+
+        val reminder = GeneratedReminder(
+            tone = tone,
+            message = message,
+            isEdited = false
+        )
         return Result.success(reminder)
     }
 
     override suspend fun markReminderAsSent(invoiceId: String, tone: ReminderTone, finalMessage: String): Result<Unit> {
         sentReminders.add("$invoiceId-$tone")
+        return Result.success(Unit)
+    }
+
+    override fun observeCommunicationHistory(invoiceId: String): Flow<List<com.businesspilot.domain.model.CommunicationEvent>> {
+        return kotlinx.coroutines.flow.flowOf(
+            listOf(
+                com.businesspilot.domain.model.CommunicationEvent("1", "First reminder sent", "Nov 10"),
+                com.businesspilot.domain.model.CommunicationEvent("2", "Second follow-up sent", "Nov 15")
+            )
+        )
+    }
+
+    override suspend fun updateInvoiceStatus(invoiceId: String, isPaid: Boolean): Result<Unit> {
+        invoiceDetailsMap.value[invoiceId]?.let { current ->
+            val updated = current.copy(status = if (isPaid) InvoiceStatus.PAID else InvoiceStatus.UNPAID)
+            invoiceDetailsMap.value = invoiceDetailsMap.value + (invoiceId to updated)
+        }
         return Result.success(Unit)
     }
 }

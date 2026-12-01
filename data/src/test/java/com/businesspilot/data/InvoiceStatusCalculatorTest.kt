@@ -3,12 +3,13 @@ package com.businesspilot.data
 import com.businesspilot.data.util.InvoiceStatusCalculator
 import com.businesspilot.domain.model.InvoiceStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.TimeUnit
 
 class InvoiceStatusCalculatorTest {
 
-    private val now = 1000000000000L
+    private val now = 1765000000000L
     private val dayInMillis = TimeUnit.DAYS.toMillis(1)
 
     @Test
@@ -34,7 +35,18 @@ class InvoiceStatusCalculatorTest {
     }
 
     @Test
-    fun computeInvoiceStatus_dueSoonInvoice_returnsDueSoonOrTomorrow() {
+    fun computeInvoiceStatus_dueTodayInvoice_returnsDueToday() {
+        val (status, badge) = InvoiceStatusCalculator.computeInvoiceStatus(
+            dueDateEpochMillis = now + TimeUnit.HOURS.toMillis(2),
+            isPaid = false,
+            nowMillis = now
+        )
+        assertEquals(InvoiceStatus.DUE_SOON, status)
+        assertEquals("Due Today", badge)
+    }
+
+    @Test
+    fun computeInvoiceStatus_dueTomorrowInvoice_returnsDueTomorrow() {
         val (status, badge) = InvoiceStatusCalculator.computeInvoiceStatus(
             dueDateEpochMillis = now + (1 * dayInMillis),
             isPaid = false,
@@ -45,14 +57,25 @@ class InvoiceStatusCalculatorTest {
     }
 
     @Test
-    fun computeInvoiceStatus_futureInvoice_returnsUnpaid() {
+    fun computeInvoiceStatus_due5DaysAway_returnsDueIn5Days() {
         val (status, badge) = InvoiceStatusCalculator.computeInvoiceStatus(
-            dueDateEpochMillis = now + (10 * dayInMillis),
+            dueDateEpochMillis = now + (5 * dayInMillis),
             isPaid = false,
             nowMillis = now
         )
-        assertEquals(InvoiceStatus.UNPAID, status)
-        assertEquals("Unpaid", badge)
+        assertEquals(InvoiceStatus.DUE_SOON, status)
+        assertEquals("Due in 5d", badge)
+    }
+
+    @Test
+    fun computeInvoiceStatus_due15DaysAway_returnsFormattedDate() {
+        val (status, badge) = InvoiceStatusCalculator.computeInvoiceStatus(
+            dueDateEpochMillis = now + (15 * dayInMillis),
+            isPaid = false,
+            nowMillis = now
+        )
+        assertEquals(InvoiceStatus.DUE_SOON, status)
+        assertTrue("Badge should start with 'Due ', got '$badge'", badge.startsWith("Due "))
     }
 
     @Test

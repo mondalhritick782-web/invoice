@@ -3,18 +3,24 @@ package com.businesspilot.data.repository
 import com.businesspilot.data.db.dao.CommunicationEventDao
 import com.businesspilot.data.db.dao.InvoiceDao
 import com.businesspilot.data.db.entity.CommunicationEventEntity
-import com.businesspilot.data.generator.AiReminderGenerator
-import com.businesspilot.data.generator.TemplateAiReminderGenerator
+import com.businesspilot.data.generator.CurrencyReminderTemplateEngine
+import com.businesspilot.data.sync.SupabaseSyncManager
 import com.businesspilot.data.util.InvoiceStatusCalculator
+import com.businesspilot.domain.model.CommunicationEvent
 import com.businesspilot.domain.model.GeneratedReminder
 import com.businesspilot.domain.model.InvoiceDetail
 import com.businesspilot.domain.model.InvoiceStatus
 import com.businesspilot.domain.model.ReminderTone
 import com.businesspilot.domain.repository.ReminderRepository
 import com.businesspilot.domain.repository.SettingsRepository
+import com.businesspilot.domain.repository.UserProfileRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -24,21 +30,33 @@ class RoomReminderRepository(
     private val invoiceDao: InvoiceDao,
     private val communicationEventDao: CommunicationEventDao,
     private val settingsRepository: SettingsRepository,
-    private val aiReminderGenerator: AiReminderGenerator = TemplateAiReminderGenerator()
+    private val userProfileRepository: UserProfileRepository? = null,
+    private val templateEngine: CurrencyReminderTemplateEngine = CurrencyReminderTemplateEngine(),
+    private val syncManager: SupabaseSyncManager? = null
 ) : ReminderRepository {
 
     private val dateFormat = SimpleDateFormat("dd MMMM", Locale.US)
 
     override fun observeInvoiceDetail(invoiceId: String): Flow<InvoiceDetail> {
-        return invoiceDao.observeInvoiceById(invoiceId).map { item ->
+        return combine(
+            invoiceDao.observeInvoiceById(invoiceId),
+            settingsRepository.observeSettings()
+        ) { item, settings ->
+            val symbol = InvoiceStatusCalculator.parseCurrencySymbol(settings.defaultCurrencySymbol)
+
             if (item != null) {
                 val (status, _) = InvoiceStatusCalculator.computeInvoiceStatus(
                     dueDateEpochMillis = item.invoice.dueDateEpochMillis,
                     isPaid = item.invoice.isPaid
                 )
 
-                val diffMillis = System.currentTimeMillis() - item.invoice.dueDateEpochMillis
-                val daysOverdue = (diffMillis / (1000 * 60 * 60 * 24)).toInt().coerceAtLeast(0)
+                val nowMillis = System.currentTimeMillis()
+                val diffMillis = nowMillis - item.invoice.dueDateEpochMillis
+                val daysOverdue = if (diffMillis > 0) {
+                    java.util.concurrent.TimeUnit.MILLISECONDS.toDays(diffMillis).toInt().coerceAtLeast(1)
+                } else {
+                    0
+                }
 
                 InvoiceDetail(
                     invoiceId = item.invoice.invoiceId,
@@ -47,7 +65,10 @@ class RoomReminderRepository(
                     clientName = item.client.companyName,
                     clientContactName = item.client.contactPerson,
                     clientEmail = item.client.email,
-                    formattedAmount = "$${item.invoice.amount.toInt()}",
+                    clientPhone = item.client.phone,
+                    formattedAmount = "$symbol${item.invoice.amount.toInt()}",
+                    amount = item.invoice.amount,
+                    currency = item.invoice.currency,
                     dueDateFormatted = dateFormat.format(Date(item.invoice.dueDateEpochMillis)),
                     daysOverdue = daysOverdue,
                     status = status
@@ -60,7 +81,9 @@ class RoomReminderRepository(
                     clientName = "Unknown Client",
                     clientContactName = "Client",
                     clientEmail = "contact@client.com",
-                    formattedAmount = "$0",
+                    formattedAmount = "${symbol}0",
+                    amount = 0.0,
+                    currency = "USD",
                     dueDateFormatted = "N/A",
                     daysOverdue = 0,
                     status = InvoiceStatus.UNPAID
@@ -73,19 +96,20 @@ class RoomReminderRepository(
         return try {
             val detail = observeInvoiceDetail(invoiceId).first()
             val settings = settingsRepository.observeSettings().first()
-            aiReminderGenerator.generate(detail, tone, settings)
+            val userProfile = userProfileRepository?.observeProfile()?.firstOrNull()
+            templateEngine.generate(detail, tone, settings, userProfile)
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
-    override suspend fun markReminderAsSent(invoiceId: String, tone: ReminderTone, finalMessage: String): Result<Unit> {
-        return try {
+    override suspend fun markReminderAsSent(invoiceId: String, tone: ReminderTone, finalMessage: String): Result<Unit> = withContext(Dispatchers.IO) {
+        return@withContext try {
             val invoiceEntity = invoiceDao.getInvoiceById(invoiceId)
             val clientId = invoiceEntity?.clientId ?: "client_unknown"
 
             val event = CommunicationEventEntity(
-                eventId = "evt_${UUID.randomUUID().toString().take(8)}",
+                eventId = UUID.randomUUID().toString(),
                 invoiceId = invoiceId,
                 clientId = clientId,
                 tone = tone.name,
@@ -95,6 +119,31 @@ class RoomReminderRepository(
             )
 
             communicationEventDao.insertEvent(event)
+            syncManager?.pushCommunicationEventUpsert(event)
+
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override fun observeCommunicationHistory(invoiceId: String): Flow<List<CommunicationEvent>> {
+        return communicationEventDao.observeEventsForInvoice(invoiceId).map { entities ->
+            entities.map { entity ->
+                CommunicationEvent(
+                    eventId = entity.eventId,
+                    title = entity.title,
+                    formattedDate = dateFormat.format(Date(entity.timestampMillis))
+                )
+            }
+        }
+    }
+
+    override suspend fun updateInvoiceStatus(invoiceId: String, isPaid: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        return@withContext try {
+            invoiceDao.updateInvoicePaidStatus(invoiceId, isPaid)
+            val updated = invoiceDao.getInvoiceById(invoiceId)
+            updated?.let { syncManager?.pushInvoiceUpsert(it) }
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)

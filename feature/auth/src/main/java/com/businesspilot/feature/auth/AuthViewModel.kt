@@ -1,5 +1,6 @@
 package com.businesspilot.feature.auth
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -31,109 +32,59 @@ class AuthViewModel(
         }
     }
 
-    fun onEmailChanged(email: String) {
-        _uiState.update { it.copy(emailInput = email, errorMessage = null) }
+    fun onGoogleSignInStarted() {
+        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
     }
 
-    fun onPasswordChanged(password: String) {
-        _uiState.update { it.copy(passwordInput = password, errorMessage = null) }
-    }
-
-    fun onConfirmPasswordChanged(confirmPassword: String) {
-        _uiState.update { it.copy(confirmPasswordInput = confirmPassword, errorMessage = null) }
-    }
-
-    fun signIn() {
-        val email = uiState.value.emailInput.trim()
-        val password = uiState.value.passwordInput.trim()
-
-        if (email.isBlank() || password.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Email and password cannot be empty.") }
-            return
-        }
-
+    fun onGoogleIdTokenReceived(idToken: String, rawNonce: String? = null) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = authRepository.signInWithEmail(email, password)
+            val result = authRepository.signInWithGoogleIdToken(idToken, rawNonce)
             result.fold(
-                onSuccess = {
-                    _uiState.update { it.copy(isLoading = false, successMessage = "Signed in successfully!") }
-                },
-                onFailure = { error ->
-                    _uiState.update { it.copy(isLoading = false, errorMessage = error.message ?: "Authentication failed.") }
-                }
-            )
-        }
-    }
-
-    fun signUp() {
-        val email = uiState.value.emailInput.trim()
-        val password = uiState.value.passwordInput.trim()
-        val confirmPassword = uiState.value.confirmPasswordInput.trim()
-
-        if (email.isBlank() || password.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Email and password cannot be empty.") }
-            return
-        }
-
-        if (password != confirmPassword) {
-            _uiState.update { it.copy(errorMessage = "Passwords do not match.") }
-            return
-        }
-
-        if (password.length < 6) {
-            _uiState.update { it.copy(errorMessage = "Password must be at least 6 characters.") }
-            return
-        }
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = authRepository.signUpWithEmail(email, password)
-            result.fold(
-                onSuccess = {
+                onSuccess = { user ->
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            successMessage = "Account created! Check your email to confirm if required."
+                            errorMessage = null,
+                            successMessage = "Signed in as ${user.displayName ?: user.email ?: "Google User"}"
                         )
                     }
                 },
                 onFailure = { error ->
-                    _uiState.update { it.copy(isLoading = false, errorMessage = error.message ?: "Sign up failed.") }
-                }
-            )
-        }
-    }
-
-    fun resetPassword() {
-        val email = uiState.value.emailInput.trim()
-
-        if (email.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Please enter your email address.") }
-            return
-        }
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val result = authRepository.sendPasswordResetEmail(email)
-            result.fold(
-                onSuccess = {
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            successMessage = "Password reset email sent to $email"
+                            errorMessage = error.message ?: "Google Sign-In failed."
                         )
                     }
-                },
-                onFailure = { error ->
-                    _uiState.update { it.copy(isLoading = false, errorMessage = error.message ?: "Failed to send reset email.") }
                 }
             )
         }
     }
 
-    fun signOut() {
+    fun onGoogleSignInError(error: Throwable) {
+        val rawMessage = error.message ?: ""
+        val message = when {
+            error is androidx.credentials.exceptions.GetCredentialCancellationException ->
+                "Sign-in was cancelled."
+            error is androidx.credentials.exceptions.NoCredentialException ->
+                "No Google account found on device."
+            rawMessage.contains("28444") || rawMessage.contains("Developer console is not set up correctly") ->
+                "Google Cloud Console setup error (28444): Add Android OAuth Client ID with package name 'com.businesspilot.myapplication' & SHA-1 fingerprint."
+            else ->
+                rawMessage.ifBlank { "Google Sign-In failed." }
+        }
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                errorMessage = message
+            )
+        }
+    }
+
+    fun signOut(context: Context? = null) {
         viewModelScope.launch {
+            context?.let { GoogleCredentialHelper.clearCredentialState(it) }
             authRepository.signOut()
             _uiState.update { AuthUiState(authState = AuthState.Unauthenticated) }
         }

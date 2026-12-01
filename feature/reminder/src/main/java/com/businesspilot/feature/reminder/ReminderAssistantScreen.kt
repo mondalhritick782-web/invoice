@@ -1,8 +1,5 @@
 package com.businesspilot.feature.reminder
 
-import android.content.Intent
-import android.net.Uri
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,9 +11,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -44,6 +42,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -58,18 +57,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.businesspilot.domain.model.CommunicationEvent
 import com.businesspilot.domain.model.GeneratedReminder
 import com.businesspilot.domain.model.InvoiceDetail
 import com.businesspilot.domain.model.InvoiceStatus
 import com.businesspilot.domain.model.ReminderTone
+import com.businesspilot.domain.util.ReminderShareHelper
 import kotlinx.coroutines.launch
 
 @Composable
@@ -88,6 +86,7 @@ fun ReminderAssistantRoute(
         onToggleEditClick = viewModel::toggleEditMode,
         onEditedBodyChange = viewModel::updateEditedBody,
         onMarkAsSentClick = viewModel::markAsSent,
+        onMarkAsPaidClick = viewModel::markAsPaid,
         onClearUserMessage = viewModel::clearUserMessage
     )
 }
@@ -103,12 +102,12 @@ fun ReminderAssistantScreen(
     onToggleEditClick: () -> Unit = {},
     onEditedBodyChange: (String) -> Unit = {},
     onMarkAsSentClick: () -> Unit = {},
+    onMarkAsPaidClick: (Boolean) -> Unit = {},
     onClearUserMessage: () -> Unit = {}
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val clipboardManager = LocalClipboardManager.current
 
     val titleText = when (uiState) {
         is ReminderAssistantUiState.Success -> uiState.invoiceDetail.invoiceNumber.uppercase()
@@ -153,22 +152,62 @@ fun ReminderAssistantScreen(
         bottomBar = {
             if (uiState is ReminderAssistantUiState.Success) {
                 StickyBottomActionBar(
-                    onOpenEmailClick = {
-                        val bodyText = if (uiState.isEditing) uiState.editedBody else uiState.generatedReminder.body
-                        val intent = Intent(Intent.ACTION_SENDTO).apply {
-                            data = Uri.parse("mailto:${uiState.invoiceDetail.clientEmail}")
-                            putExtra(Intent.EXTRA_SUBJECT, uiState.generatedReminder.subject)
-                            putExtra(Intent.EXTRA_TEXT, bodyText)
-                        }
-                        try {
-                            context.startActivity(Intent.createChooser(intent, "Send Email"))
-                        } catch (e: Exception) {
-                            scope.launch {
-                                snackbarHostState.showSnackbar("No email app found.")
-                            }
+                    isPaid = uiState.invoiceDetail.status == InvoiceStatus.PAID,
+                    onSendEmailClick = {
+                        val bodyText = if (uiState.isEditing) uiState.editedBody else uiState.generatedReminder.message
+                        val sent = ReminderShareHelper.sendViaEmail(
+                            context = context,
+                            email = uiState.invoiceDetail.clientEmail,
+                            subject = "Payment Reminder - ${uiState.invoiceDetail.invoiceNumber}",
+                            body = bodyText
+                        )
+                        if (sent) {
+                            onMarkAsSentClick()
+                        } else {
+                            scope.launch { snackbarHostState.showSnackbar("Unable to open Email client.") }
                         }
                     },
-                    onMarkAsSentClick = onMarkAsSentClick
+                    onSendWhatsAppClick = {
+                        val bodyText = if (uiState.isEditing) uiState.editedBody else uiState.generatedReminder.message
+                        val sent = ReminderShareHelper.sendViaWhatsApp(
+                            context = context,
+                            phoneNumber = uiState.invoiceDetail.clientPhone,
+                            body = bodyText
+                        )
+                        if (sent) {
+                            onMarkAsSentClick()
+                        } else {
+                            scope.launch { snackbarHostState.showSnackbar("Unable to open WhatsApp.") }
+                        }
+                    },
+                    onSendSmsClick = {
+                        val bodyText = if (uiState.isEditing) uiState.editedBody else uiState.generatedReminder.message
+                        val sent = ReminderShareHelper.sendViaSms(
+                            context = context,
+                            phoneNumber = uiState.invoiceDetail.clientPhone,
+                            body = bodyText
+                        )
+                        if (sent) {
+                            onMarkAsSentClick()
+                        } else {
+                            scope.launch { snackbarHostState.showSnackbar("Unable to open SMS / Messages.") }
+                        }
+                    },
+                    onToggleMarkPaidClick = {
+                        val newPaidState = uiState.invoiceDetail.status != InvoiceStatus.PAID
+                        onMarkAsPaidClick(newPaidState)
+                        if (newPaidState) {
+                            scope.launch {
+                                val result = snackbarHostState.showSnackbar(
+                                    message = "Invoice marked as paid",
+                                    actionLabel = "Undo"
+                                )
+                                if (result == SnackbarResult.ActionPerformed) {
+                                    onMarkAsPaidClick(false)
+                                }
+                            }
+                        }
+                    }
                 )
             }
         },
@@ -210,26 +249,27 @@ fun ReminderAssistantScreen(
                         isRegenerating = uiState.isRegenerating,
                         isEditing = uiState.isEditing,
                         editedBody = uiState.editedBody,
+                        history = uiState.history,
                         onClientClick = onClientClick,
                         onToneSelected = onToneSelected,
                         onRegenerateClick = onRegenerateClick,
                         onToggleEditClick = onToggleEditClick,
                         onEditedBodyChange = onEditedBodyChange,
                         onCopyClick = {
-                            val textToCopy = if (uiState.isEditing) uiState.editedBody else uiState.generatedReminder.body
-                            clipboardManager.setText(AnnotatedString(textToCopy))
+                            val textToCopy = if (uiState.isEditing) uiState.editedBody else uiState.generatedReminder.message
+                            ReminderShareHelper.copyToClipboard(context, "Reminder", textToCopy)
                             scope.launch {
                                 snackbarHostState.showSnackbar("Copied to clipboard!")
                             }
                         },
                         onShareClick = {
-                            val textToShare = if (uiState.isEditing) uiState.editedBody else uiState.generatedReminder.body
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, uiState.generatedReminder.subject)
-                                putExtra(Intent.EXTRA_TEXT, textToShare)
-                            }
-                            context.startActivity(Intent.createChooser(shareIntent, "Share Reminder"))
+                            val textToShare = if (uiState.isEditing) uiState.editedBody else uiState.generatedReminder.message
+                            ReminderShareHelper.sendViaEmail(
+                                context,
+                                uiState.invoiceDetail.clientEmail,
+                                "Payment Reminder - ${uiState.invoiceDetail.invoiceNumber}",
+                                textToShare
+                            )
                         }
                     )
                 }
@@ -246,6 +286,7 @@ private fun ReminderAssistantContent(
     isRegenerating: Boolean,
     isEditing: Boolean,
     editedBody: String,
+    history: List<CommunicationEvent>,
     onClientClick: (String) -> Unit,
     onToneSelected: (ReminderTone) -> Unit,
     onRegenerateClick: () -> Unit,
@@ -256,7 +297,7 @@ private fun ReminderAssistantContent(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
@@ -275,8 +316,7 @@ private fun ReminderAssistantContent(
 
         item {
             AiMessageCard(
-                subject = generatedReminder.subject,
-                body = generatedReminder.body,
+                message = generatedReminder.message,
                 isRegenerating = isRegenerating,
                 isEditing = isEditing,
                 editedBody = editedBody,
@@ -286,6 +326,12 @@ private fun ReminderAssistantContent(
                 onCopyClick = onCopyClick,
                 onShareClick = onShareClick
             )
+        }
+
+        if (history.isNotEmpty()) {
+            item {
+                HistorySection(history = history)
+            }
         }
     }
 }
@@ -320,15 +366,18 @@ private fun InvoiceSummaryCard(
                     modifier = Modifier.clickable { onClientClick(invoiceDetail.clientId) }
                 )
 
+                val badgeBg = if (invoiceDetail.status == InvoiceStatus.PAID) Color(0xFFDCFCE7) else Color(0xFFDC2626)
+                val badgeText = if (invoiceDetail.status == InvoiceStatus.PAID) Color(0xFF166534) else Color.White
+
                 Surface(
                     shape = CircleShape,
-                    color = Color(0xFFDC2626)
+                    color = badgeBg
                 ) {
                     Text(
-                        text = "Overdue: ${invoiceDetail.daysOverdue} days",
+                        text = if (invoiceDetail.status == InvoiceStatus.PAID) "Paid ✓" else "Overdue: ${invoiceDetail.daysOverdue} days",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = badgeText,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -362,7 +411,7 @@ private fun ToneSelectorSection(
 ) {
     Column {
         Text(
-            text = "AI REMINDER ASSISTANT",
+            text = "REMINDER ASSISTANT",
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             color = Color(0xFF111827),
@@ -407,8 +456,7 @@ private fun ToneSelectorSection(
 
 @Composable
 private fun AiMessageCard(
-    subject: String,
-    body: String,
+    message: String,
     isRegenerating: Boolean,
     isEditing: Boolean,
     editedBody: String,
@@ -432,23 +480,13 @@ private fun AiMessageCard(
                     .fillMaxWidth()
             ) {
                 Text(
-                    text = "AI GENERATED MESSAGE",
+                    text = "GENERATED MESSAGE",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF374151),
                     letterSpacing = 0.8.sp
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-
-                if (subject.isNotBlank()) {
-                    Text(
-                        text = "Subject: $subject",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF374151)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
 
                 if (isRegenerating) {
                     Box(
@@ -480,7 +518,7 @@ private fun AiMessageCard(
                     )
                 } else {
                     Text(
-                        text = body,
+                        text = message,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Normal,
                         color = Color(0xFF111827),
@@ -527,6 +565,62 @@ private fun AiMessageCard(
 }
 
 @Composable
+private fun HistorySection(
+    history: List<CommunicationEvent>
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Color(0xFFE5E7EB), RoundedCornerShape(16.dp)),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White)
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(16.dp)
+                .fillMaxWidth()
+        ) {
+            Text(
+                text = "COMMUNICATION HISTORY",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF374151),
+                letterSpacing = 0.8.sp
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            history.forEachIndexed { index, event ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = event.title,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF111827)
+                        )
+                    }
+                    Text(
+                        text = event.formattedDate,
+                        fontSize = 12.sp,
+                        color = Color(0xFF6B7280)
+                    )
+                }
+                if (index < history.size - 1) {
+                    HorizontalDivider(
+                        color = Color(0xFFF3F4F6),
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ActionBarIconButton(
     icon: ImageVector,
     label: String,
@@ -557,8 +651,11 @@ private fun ActionBarIconButton(
 
 @Composable
 private fun StickyBottomActionBar(
-    onOpenEmailClick: () -> Unit,
-    onMarkAsSentClick: () -> Unit
+    isPaid: Boolean,
+    onSendEmailClick: () -> Unit,
+    onSendWhatsAppClick: () -> Unit,
+    onSendSmsClick: () -> Unit,
+    onToggleMarkPaidClick: () -> Unit
 ) {
     Surface(
         color = Color(0xFFF8F9FB),
@@ -567,94 +664,88 @@ private fun StickyBottomActionBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Button(
-                onClick = onOpenEmailClick,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF1E1B4B),
-                    contentColor = Color.White
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "Open Email",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Button(
+                    onClick = onSendEmailClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF1E1B4B),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(
+                        text = "Email",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Button(
+                    onClick = onSendWhatsAppClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF16A34A),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(
+                        text = "WhatsApp",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Button(
+                    onClick = onSendSmsClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF2563EB),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(
+                        text = "SMS",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
 
             OutlinedButton(
-                onClick = onMarkAsSentClick,
+                onClick = onToggleMarkPaidClick,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp),
+                    .height(48.dp),
                 shape = CircleShape,
                 colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = Color.White,
-                    contentColor = Color(0xFF111827)
+                    containerColor = if (isPaid) Color(0xFFDCFCE7) else Color.White,
+                    contentColor = if (isPaid) Color(0xFF166534) else Color(0xFF111827)
                 ),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF6B7280))
+                border = androidx.compose.foundation.BorderStroke(1.dp, if (isPaid) Color(0xFF166534) else Color(0xFF6B7280))
             ) {
                 Text(
-                    text = "Mark as Sent",
-                    fontSize = 15.sp,
+                    text = if (isPaid) "Paid ✓ (Tap to Mark Unpaid)" else "Mark as Paid",
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
         }
     }
-}
-
-// ==========================================
-// PREVIEWS
-// ==========================================
-
-private val sampleInvoiceDetail = InvoiceDetail(
-    invoiceId = "104",
-    invoiceNumber = "INVOICE #104",
-    clientId = "client_abc",
-    clientName = "ABC Studio",
-    clientContactName = "Alex Morgan",
-    clientEmail = "alex@abcstudio.com",
-    formattedAmount = "$1,200",
-    dueDateFormatted = "15 November",
-    daysOverdue = 13,
-    status = InvoiceStatus.OVERDUE
-)
-
-private val sampleGeneratedReminder = GeneratedReminder(
-    tone = ReminderTone.PROFESSIONAL,
-    subject = "Payment Reminder: Invoice #104 - ABC Studio",
-    body = "Dear Alex Morgan,\n\nThis is a friendly reminder that Invoice #104 ($1,200) was due on 15 November and is currently 13 days overdue.\n\nPlease let us know when we can expect payment or if you need another copy of the invoice.\n\nBest regards,\nYour Finance Team"
-)
-
-@Preview(name = "Reminder Assistant Success - Professional", showBackground = true)
-@Composable
-fun ReminderAssistantSuccessPreview() {
-    ReminderAssistantScreen(
-        uiState = ReminderAssistantUiState.Success(
-            invoiceDetail = sampleInvoiceDetail,
-            selectedTone = ReminderTone.PROFESSIONAL,
-            generatedReminder = sampleGeneratedReminder
-        )
-    )
-}
-
-@Preview(name = "Reminder Assistant Editing State", showBackground = true)
-@Composable
-fun ReminderAssistantEditingPreview() {
-    ReminderAssistantScreen(
-        uiState = ReminderAssistantUiState.Success(
-            invoiceDetail = sampleInvoiceDetail,
-            selectedTone = ReminderTone.PROFESSIONAL,
-            generatedReminder = sampleGeneratedReminder,
-            isEditing = true,
-            editedBody = sampleGeneratedReminder.body
-        )
-    )
 }

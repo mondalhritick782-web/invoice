@@ -25,5 +25,6 @@ data class InvoiceEntity(
     val dueDateEpochMillis: Long,
     val isPaid: Boolean = false,
     val notes: String = "",
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val currency: String = "USD"
 )

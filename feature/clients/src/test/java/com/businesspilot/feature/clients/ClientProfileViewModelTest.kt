@@ -55,53 +55,32 @@ class ClientProfileViewModelTest {
     }
 
     @Test
-    fun uiState_paymentHistory_hasCorrectOrderingAndStatuses() = runTest {
+    fun updateClient_updatesClientInformation() = runTest {
         val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
         }
 
-        val state = viewModel.uiState.value as ClientProfileUiState.Success
-        val paymentHistory = state.profile.paymentHistory
+        var success = false
+        viewModel.updateClient("ABC Studio Updated", "+199988877", "updated@abc.com", { success = true }, {})
+        assertTrue(success)
 
-        assertEquals(3, paymentHistory.size)
-        assertEquals("Invoice #101", paymentHistory[0].invoiceNumber)
-        assertEquals(InvoiceStatus.PAID, paymentHistory[0].status)
-        assertEquals("Invoice #102", paymentHistory[1].invoiceNumber)
-        assertEquals(InvoiceStatus.PAID, paymentHistory[1].status)
-        assertEquals("Invoice #103", paymentHistory[2].invoiceNumber)
-        assertEquals(InvoiceStatus.OVERDUE, paymentHistory[2].status)
+        val state = viewModel.uiState.value as ClientProfileUiState.Success
+        assertEquals("ABC Studio Updated", state.profile.summary.companyName)
+        assertEquals("+199988877", state.profile.summary.phone)
+        assertEquals("updated@abc.com", state.profile.summary.email)
 
         collectJob.cancel()
     }
 
     @Test
-    fun uiState_communicationHistory_hasChronologicalEvents() = runTest {
+    fun deleteClient_deletesClientSuccessfully() = runTest {
         val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
         }
 
-        val state = viewModel.uiState.value as ClientProfileUiState.Success
-        val commHistory = state.profile.communicationHistory
-
-        assertEquals(3, commHistory.size)
-        assertEquals("First reminder sent", commHistory[0].title)
-        assertEquals("Second reminder sent", commHistory[1].title)
-        assertEquals("Client replied", commHistory[2].title)
-
-        collectJob.cancel()
-    }
-
-    @Test
-    fun clientsListUiState_loadsAllClients() = runTest {
-        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            viewModel.clientsListUiState.collect()
-        }
-
-        val state = viewModel.clientsListUiState.value
-        assertTrue(state is ClientsListUiState.Success)
-        val successState = state as ClientsListUiState.Success
-        assertEquals(2, successState.clients.size)
-        assertEquals("ABC Studio", successState.clients[0].companyName)
+        var success = false
+        viewModel.deleteClient({ success = true }, {})
+        assertTrue(success)
 
         collectJob.cancel()
     }

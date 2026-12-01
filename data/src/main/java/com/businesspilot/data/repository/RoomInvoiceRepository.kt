@@ -4,19 +4,24 @@ import com.businesspilot.data.db.dao.ClientDao
 import com.businesspilot.data.db.dao.InvoiceDao
 import com.businesspilot.data.db.entity.ClientEntity
 import com.businesspilot.data.db.entity.InvoiceEntity
+import com.businesspilot.data.sync.SupabaseSyncManager
 import com.businesspilot.data.util.InvoiceStatusCalculator
 import com.businesspilot.domain.model.InvoiceListItem
+import com.businesspilot.domain.model.InvoiceStatus
 import com.businesspilot.domain.model.NewInvoiceInput
 import com.businesspilot.domain.repository.InvoiceRepository
 import com.businesspilot.domain.repository.SettingsRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 class RoomInvoiceRepository(
     private val invoiceDao: InvoiceDao,
     private val clientDao: ClientDao,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    private val syncManager: SupabaseSyncManager? = null
 ) : InvoiceRepository {
 
     override fun observeInvoices(): Flow<List<InvoiceListItem>> {
@@ -41,34 +46,56 @@ class RoomInvoiceRepository(
                     clientName = item.client.companyName,
                     formattedAmount = formattedAmount,
                     status = status,
-                    statusBadgeText = badgeText
+                    statusBadgeText = badgeText,
+                    dueDateEpochMillis = item.invoice.dueDateEpochMillis,
+                    updatedAtEpochMillis = item.invoice.createdAtMillis
                 )
             }
         }
     }
 
-    override suspend fun addInvoice(input: NewInvoiceInput): Result<String> {
-        return try {
-            val targetClientId = if (input.clientId.isNullOrBlank() || input.clientId == "NEW_CLIENT") {
-                val newClientId = "client_${UUID.randomUUID().toString().take(8)}"
-                val newClient = ClientEntity(
-                    clientId = newClientId,
-                    companyName = input.clientName,
-                    contactPerson = input.clientContactName,
-                    email = input.clientEmail
-                )
-                clientDao.insertClient(newClient)
-                newClientId
-            } else {
-                input.clientId!!
-            }
+    override suspend fun getNextInvoiceNumber(): String = withContext(Dispatchers.IO) {
+        val invoices = invoiceDao.getAllInvoices()
+        val maxNum = invoices.mapNotNull { item ->
+            item.invoiceNumber.replace("[^0-9]".toRegex(), "").toIntOrNull()
+        }.maxOrNull() ?: 100
+        return@withContext "Invoice #${maxNum + 1}"
+    }
 
-            val newInvoiceId = input.invoiceNumber.replace("[^0-9]".toRegex(), "").ifEmpty { (111..999).random().toString() }
+    override suspend fun isInvoiceNumberUsed(invoiceNumber: String, excludeInvoiceId: String?): Boolean = withContext(Dispatchers.IO) {
+        val count = invoiceDao.countInvoiceNumber(invoiceNumber, excludeInvoiceId)
+        return@withContext count > 0
+    }
+
+    override suspend fun addInvoice(input: NewInvoiceInput): Result<String> = withContext(Dispatchers.IO) {
+        return@withContext try {
             val formattedNumber = if (input.invoiceNumber.startsWith("Invoice #")) {
                 input.invoiceNumber
             } else {
                 "Invoice #${input.invoiceNumber.removePrefix("#")}"
             }
+
+            if (isInvoiceNumberUsed(formattedNumber)) {
+                return@withContext Result.failure(Exception("Invoice number already exists. Please use a different number."))
+            }
+
+            var newClientCreated: ClientEntity? = null
+            val targetClientId = if (input.clientId.isNullOrBlank() || input.clientId == "NEW_CLIENT") {
+                val newClientId = UUID.randomUUID().toString()
+                val newClient = ClientEntity(
+                    clientId = newClientId,
+                    companyName = input.clientName,
+                    email = input.clientEmail,
+                    phone = input.clientPhone
+                )
+                clientDao.insertClient(newClient)
+                newClientCreated = newClient
+                newClientId
+            } else {
+                input.clientId!!
+            }
+
+            val newInvoiceId = UUID.randomUUID().toString()
 
             val newInvoice = InvoiceEntity(
                 invoiceId = newInvoiceId,
@@ -77,11 +104,29 @@ class RoomInvoiceRepository(
                 amount = input.amount,
                 dueDateEpochMillis = input.dueDateEpochMillis,
                 isPaid = false,
-                notes = input.notes
+                notes = input.notes,
+                currency = input.currency
             )
 
             invoiceDao.insertInvoice(newInvoice)
+
+            // Write-through sync to Supabase
+            newClientCreated?.let { syncManager?.pushClientUpsert(it) }
+            syncManager?.pushInvoiceUpsert(newInvoice)
+
             Result.success(formattedNumber)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateInvoiceStatus(invoiceId: String, status: InvoiceStatus): Result<Unit> = withContext(Dispatchers.IO) {
+        return@withContext try {
+            val isPaid = (status == InvoiceStatus.PAID)
+            invoiceDao.updateInvoicePaidStatus(invoiceId, isPaid)
+            val updatedInvoice = invoiceDao.getInvoiceById(invoiceId)
+            updatedInvoice?.let { syncManager?.pushInvoiceUpsert(it) }
+            Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
         }

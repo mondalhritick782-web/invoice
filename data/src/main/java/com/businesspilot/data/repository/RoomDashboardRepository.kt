@@ -9,6 +9,8 @@ import com.businesspilot.domain.repository.DashboardRepository
 import com.businesspilot.domain.repository.SettingsRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import java.text.NumberFormat
+import java.util.Locale
 
 class RoomDashboardRepository(
     private val invoiceDao: InvoiceDao,
@@ -32,6 +34,8 @@ class RoomDashboardRepository(
 
             var overdueCount = 0
             var dueSoonCount = 0
+            var paidCount = 0
+            var unpaidCount = 0
 
             val activities = mutableListOf<PaymentActivity>()
 
@@ -45,8 +49,10 @@ class RoomDashboardRepository(
 
                 if (item.invoice.isPaid) {
                     paidTotal += amount
+                    paidCount++
                 } else {
                     outstandingTotal += amount
+                    unpaidCount++
                     when (status) {
                         InvoiceStatus.OVERDUE -> {
                             overdueTotal += amount
@@ -64,13 +70,21 @@ class RoomDashboardRepository(
                     }
                 }
 
+                val clientName = item.client.companyName.ifBlank {
+                    item.client.contactPerson.ifBlank {
+                        item.invoice.invoiceNumber
+                    }
+                }
+
                 activities.add(
                     PaymentActivity(
                         id = item.invoice.invoiceId,
                         invoiceNumber = item.invoice.invoiceNumber,
+                        clientName = clientName,
                         statusSubtitle = badgeText,
                         status = status,
-                        amountFormatted = "$symbol${amount.toInt()}"
+                        amountFormatted = formatAmount(amount, symbol),
+                        dueDateEpochMillis = item.invoice.dueDateEpochMillis
                     )
                 )
             }
@@ -82,14 +96,23 @@ class RoomDashboardRepository(
             }
 
             DashboardSummary(
-                outstandingAmount = "$symbol${outstandingTotal.toInt()}",
-                overdueAmount = "$symbol${overdueTotal.toInt()}",
-                dueSoonAmount = "$symbol${dueSoonTotal.toInt()}",
-                paidAmount = "$symbol${paidTotal.toInt()}",
+                outstandingAmount = formatAmount(outstandingTotal, symbol),
+                overdueAmount = formatAmount(overdueTotal, symbol),
+                dueSoonAmount = formatAmount(dueSoonTotal, symbol),
+                paidAmount = formatAmount(paidTotal, symbol),
+                overdueCount = overdueCount,
+                dueSoonCount = dueSoonCount,
+                paidCount = paidCount,
+                unpaidCount = unpaidCount,
                 activities = activities,
                 aiRecommendation = aiRecommendation,
                 oldestOverdueInvoiceId = oldestOverdueInvoiceId ?: activities.firstOrNull { it.status == InvoiceStatus.OVERDUE }?.id
             )
         }
+    }
+
+    private fun formatAmount(amount: Double, symbol: String): String {
+        val numberFormat = NumberFormat.getNumberInstance(Locale.US)
+        return "$symbol${numberFormat.format(amount.toLong())}"
     }
 }

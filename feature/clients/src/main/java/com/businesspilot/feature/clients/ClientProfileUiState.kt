@@ -11,6 +11,13 @@ sealed interface ClientProfileUiState {
 
 sealed interface ClientsListUiState {
     data object Loading : ClientsListUiState
-    data class Success(val clients: List<ClientSummary>) : ClientsListUiState
+    data class Success(
+        val clients: List<ClientSummary>,
+        val searchQuery: String = ""
+    ) : ClientsListUiState
+    data class EmptyFilterResult(
+        val searchQuery: String
+    ) : ClientsListUiState
+    data object Empty : ClientsListUiState
     data class Error(val message: String) : ClientsListUiState
 }

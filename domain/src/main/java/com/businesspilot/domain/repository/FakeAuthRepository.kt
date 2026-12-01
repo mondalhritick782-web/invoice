@@ -14,6 +14,10 @@ class FakeAuthRepository(
 
     override fun observeAuthState(): Flow<AuthState> = _authState.asStateFlow()
 
+    fun setAuthState(state: AuthState) {
+        _authState.value = state
+    }
+
     override suspend fun getCurrentUser(): AuthUser? {
         return when (val state = _authState.value) {
             is AuthState.Authenticated -> state.user
@@ -21,29 +25,18 @@ class FakeAuthRepository(
         }
     }
 
-    override suspend fun signInWithEmail(email: String, password: String): Result<AuthUser> {
-        if (email.isBlank() || password.isBlank()) {
-            return Result.failure(IllegalArgumentException("Email and password cannot be empty."))
+    override suspend fun signInWithGoogleIdToken(idToken: String, rawNonce: String?): Result<AuthUser> {
+        if (idToken == "error_token") {
+            return Result.failure(Exception("Google Sign-In failed."))
         }
-        val user = AuthUser(id = "user_fake_123", email = email)
+        val user = AuthUser(
+            id = "user_google_123",
+            email = "google.user@example.com",
+            displayName = "Google User",
+            avatarUrl = null
+        )
         _authState.value = AuthState.Authenticated(user)
         return Result.success(user)
-    }
-
-    override suspend fun signUpWithEmail(email: String, password: String): Result<AuthUser> {
-        if (email.isBlank() || password.isBlank()) {
-            return Result.failure(IllegalArgumentException("Email and password cannot be empty."))
-        }
-        val user = AuthUser(id = "user_fake_123", email = email)
-        _authState.value = AuthState.Authenticated(user)
-        return Result.success(user)
-    }
-
-    override suspend fun sendPasswordResetEmail(email: String): Result<Unit> {
-        if (email.isBlank()) {
-            return Result.failure(IllegalArgumentException("Email cannot be empty."))
-        }
-        return Result.success(Unit)
     }
 
     override suspend fun signOut(): Result<Unit> {

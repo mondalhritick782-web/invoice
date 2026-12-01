@@ -2,7 +2,6 @@ package com.businesspilot.domain.model
 
 data class GeneratedReminder(
     val tone: ReminderTone,
-    val subject: String,
-    val body: String,
+    val message: String,
     val isEdited: Boolean = false
 )

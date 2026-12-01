@@ -7,5 +7,7 @@ data class InvoiceListItem(
     val clientName: String,
     val formattedAmount: String,
     val status: InvoiceStatus,
-    val statusBadgeText: String
+    val statusBadgeText: String,
+    val dueDateEpochMillis: Long = 0L,
+    val updatedAtEpochMillis: Long = 0L
 )

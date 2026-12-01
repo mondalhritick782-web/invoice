@@ -2,10 +2,13 @@ package com.businesspilot.myapplication
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -13,21 +16,24 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.businesspilot.data.BuildConfig
 import com.businesspilot.domain.model.AuthState
 import com.businesspilot.domain.model.InvoiceFilter
 import com.businesspilot.domain.model.InvoiceStatus
 import com.businesspilot.feature.auth.AuthViewModel
-import com.businesspilot.feature.auth.ForgotPasswordRoute
-import com.businesspilot.feature.auth.LoginRoute
-import com.businesspilot.feature.auth.SignUpRoute
+import com.businesspilot.feature.auth.GoogleSignInRoute
+import com.businesspilot.feature.auth.OnboardingRoute
+import com.businesspilot.feature.auth.OnboardingViewModel
 import com.businesspilot.feature.clients.ClientProfileRoute
 import com.businesspilot.feature.clients.ClientProfileViewModel
 import com.businesspilot.feature.clients.ClientsListRoute
+import com.businesspilot.feature.clients.ClientsListViewModel
 import com.businesspilot.feature.dashboard.DashboardRoute
 import com.businesspilot.feature.dashboard.DashboardViewModel
 import com.businesspilot.feature.invoices.AddInvoiceRoute
@@ -38,18 +44,19 @@ import com.businesspilot.feature.reminder.ReminderAssistantRoute
 import com.businesspilot.feature.reminder.ReminderAssistantViewModel
 import com.businesspilot.feature.settings.SettingsRoute
 import com.businesspilot.feature.settings.SettingsViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 sealed interface Screen {
     data object Login : Screen
-    data object SignUp : Screen
-    data object ForgotPassword : Screen
+    data object Onboarding : Screen
     data object Dashboard : Screen
     data class ReminderAssistant(val invoiceId: String) : Screen
     data class Invoices(
         val initialFilter: InvoiceFilter = InvoiceFilter.ALL,
         val snackbarMessage: String? = null
     ) : Screen
-    data object AddInvoice : Screen
+    data class AddInvoice(val clientId: String? = null) : Screen
     data object ClientsList : Screen
     data class ClientProfile(val clientId: String) : Screen
     data object Settings : Screen
@@ -58,7 +65,16 @@ sealed interface Screen {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
 
         val container = (application as InvoiceChaserApplication).container
 
@@ -69,67 +85,94 @@ class MainActivity : ComponentActivity() {
                         AuthViewModel(container.authRepository)
                     }
                     val authUiState by authViewModel.uiState.collectAsStateWithLifecycle()
+                    val userProfileState by container.userProfileRepository.observeProfile().collectAsStateWithLifecycle(initialValue = null)
+                    val hasCompletedInitialSync by container.syncManager.hasCompletedInitialProfileSync.collectAsStateWithLifecycle()
 
-                    var currentScreen by remember { mutableStateOf<Screen>(Screen.Login) }
+                    var currentScreen by remember { mutableStateOf<Screen?>(null) }
 
-                    LaunchedEffect(authUiState.authState) {
+                    LaunchedEffect(authUiState.authState, userProfileState, hasCompletedInitialSync) {
                         when (authUiState.authState) {
                             is AuthState.Authenticated -> {
-                                if (currentScreen is Screen.Login || currentScreen is Screen.SignUp || currentScreen is Screen.ForgotPassword) {
-                                    currentScreen = Screen.Dashboard
+                                val profile = userProfileState
+                                if (!hasCompletedInitialSync && profile == null) {
+                                    // Wait for initial profile sync to finish before making onboarding decision
+                                } else if (profile == null || !profile.onboardingCompleted) {
+                                    if (currentScreen == null || currentScreen is Screen.Login || currentScreen is Screen.Dashboard) {
+                                        currentScreen = Screen.Onboarding
+                                    }
+                                } else {
+                                    if (currentScreen == null || currentScreen is Screen.Login || currentScreen is Screen.Onboarding) {
+                                        currentScreen = Screen.Dashboard
+                                    }
                                 }
                             }
                             is AuthState.Unauthenticated -> {
-                                if (currentScreen !is Screen.Login && currentScreen !is Screen.SignUp && currentScreen !is Screen.ForgotPassword) {
-                                    currentScreen = Screen.Login
-                                }
+                                currentScreen = Screen.Login
                             }
                             is AuthState.Loading -> { }
                         }
                     }
 
-                    when (authUiState.authState) {
-                        is AuthState.Loading -> {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(color = Color(0xFF1E1B4B))
-                            }
+                    val isWaitingForProfileSync = (authUiState.authState is AuthState.Authenticated) && (userProfileState == null) && !hasCompletedInitialSync
+
+                    if (authUiState.authState is AuthState.Loading || isWaitingForProfileSync || currentScreen == null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .safeDrawingPadding()
+                                .imePadding(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = Color(0xFF1E1B4B))
                         }
-                        else -> {
-                            when (val screen = currentScreen) {
-                                is Screen.Login -> {
-                                    LoginRoute(
-                                        viewModel = authViewModel,
-                                        onNavigateToSignUp = { currentScreen = Screen.SignUp },
-                                        onNavigateToForgotPassword = { currentScreen = Screen.ForgotPassword }
+                    } else {
+                        when (val screen = currentScreen!!) {
+                            is Screen.Login -> {
+                                GoogleSignInRoute(
+                                    viewModel = authViewModel
+                                )
+                            }
+                            is Screen.Onboarding -> {
+                                val onboardingViewModel = remember(container) {
+                                    OnboardingViewModel(
+                                        userProfileRepository = container.userProfileRepository,
+                                        authRepository = container.authRepository
                                     )
                                 }
-                                is Screen.SignUp -> {
-                                    SignUpRoute(
-                                        viewModel = authViewModel,
-                                        onNavigateToLogin = { currentScreen = Screen.Login }
-                                    )
-                                }
-                                is Screen.ForgotPassword -> {
-                                    ForgotPasswordRoute(
-                                        viewModel = authViewModel,
-                                        onNavigateToLogin = { currentScreen = Screen.Login }
-                                    )
-                                }
-                                is Screen.Dashboard -> {
-                                    DashboardRoute(
-                                        viewModel = remember(container) { DashboardViewModel(container.dashboardRepository) },
-                                        onProfileClick = {
-                                            currentScreen = Screen.Settings
-                                        },
-                                        onInvoiceClick = { invoiceId ->
+                                OnboardingRoute(
+                                    viewModel = onboardingViewModel,
+                                    onOnboardingCompleted = {
+                                        currentScreen = Screen.Dashboard
+                                    }
+                                )
+                            }
+                            is Screen.Dashboard -> {
+                                DashboardRoute(
+                                    viewModel = remember(container) {
+                                        DashboardViewModel(
+                                            repository = container.dashboardRepository,
+                                            invoiceRepository = container.invoiceRepository
+                                        )
+                                    },
+                                    onProfileClick = {
+                                        currentScreen = Screen.Settings
+                                    },
+                                    onAddInvoiceClick = {
+                                        currentScreen = Screen.AddInvoice()
+                                    },
+                                    onInvoiceClick = { invoiceId ->
+                                        currentScreen = Screen.ReminderAssistant(invoiceId)
+                                    },
+                                    onReviewRemindersClick = { invoiceId ->
+                                        if (!invoiceId.isNullOrBlank()) {
                                             currentScreen = Screen.ReminderAssistant(invoiceId)
-                                        },
-                                        onReviewRemindersClick = { invoiceId ->
-                                            currentScreen = Screen.ReminderAssistant(invoiceId ?: "104")
-                                        },
+                                        } else {
+                                            currentScreen = Screen.Invoices(
+                                                initialFilter = InvoiceFilter.ALL,
+                                                snackbarMessage = "No unpaid invoices to follow up on right now"
+                                            )
+                                        }
+                                    },
                                         onFilterInvoicesClick = { status ->
                                             val filter = when (status) {
                                                 InvoiceStatus.OVERDUE -> InvoiceFilter.OVERDUE
@@ -158,7 +201,7 @@ class MainActivity : ComponentActivity() {
                                             currentScreen = Screen.ReminderAssistant(invoiceId)
                                         },
                                         onAddInvoiceClick = {
-                                            currentScreen = Screen.AddInvoice
+                                            currentScreen = Screen.AddInvoice()
                                         },
                                         onNavTabSelected = { tab ->
                                             when (tab) {
@@ -171,10 +214,12 @@ class MainActivity : ComponentActivity() {
                                 }
                                 is Screen.AddInvoice -> {
                                     AddInvoiceRoute(
-                                        viewModel = remember(container) {
+                                        viewModel = remember(screen.clientId, container) {
                                             AddInvoiceViewModel(
                                                 invoiceRepository = container.invoiceRepository,
-                                                clientRepository = container.clientRepository
+                                                clientRepository = container.clientRepository,
+                                                settingsRepository = container.settingsRepository,
+                                                initialClientId = screen.clientId
                                             )
                                         },
                                         onBackClick = {
@@ -191,7 +236,7 @@ class MainActivity : ComponentActivity() {
                                 is Screen.ClientsList -> {
                                     ClientsListRoute(
                                         viewModel = remember(container) {
-                                            ClientProfileViewModel(clientId = "client_abc", repository = container.clientRepository)
+                                            ClientsListViewModel(repository = container.clientRepository)
                                         },
                                         onClientClick = { clientId ->
                                             currentScreen = Screen.ClientProfile(clientId)
@@ -215,6 +260,9 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onInvoiceClick = { invoiceId ->
                                             currentScreen = Screen.ReminderAssistant(invoiceId)
+                                        },
+                                        onAddInvoiceForClient = { clientId ->
+                                            currentScreen = Screen.AddInvoice(clientId = clientId)
                                         }
                                     )
                                 }
@@ -232,11 +280,28 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                                 is Screen.Settings -> {
+                                    val scope = rememberCoroutineScope()
                                     SettingsRoute(
-                                        viewModel = remember(container) { SettingsViewModel(container.settingsRepository) },
+                                        viewModel = remember(container) {
+                                            SettingsViewModel(
+                                                repository = container.settingsRepository,
+                                                userProfileRepository = container.userProfileRepository,
+                                                authRepository = container.authRepository,
+                                                syncRepository = container.syncManager
+                                            )
+                                        },
+                                        showDebugTools = BuildConfig.DEBUG,
                                         onSignOutClick = {
-                                            authViewModel.signOut()
+                                            authViewModel.signOut(this@MainActivity)
                                             currentScreen = Screen.Login
+                                        },
+                                        onSyncNowClick = {
+                                            scope.launch(Dispatchers.IO) {
+                                                container.syncManager.pullAllFromRemote()
+                                            }
+                                        },
+                                        onTestNotificationClick = {
+                                            com.businesspilot.data.worker.OverdueNotificationScheduler.triggerImmediateTest(this@MainActivity)
                                         },
                                         onNavTabSelected = { tab ->
                                             when (tab) {
@@ -254,4 +319,3 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-}

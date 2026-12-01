@@ -9,3 +9,7 @@ captures/
 local.properties
 node_modules/
 .kotlin/
+.artifacts/
+*.jks
+*.keystore
+

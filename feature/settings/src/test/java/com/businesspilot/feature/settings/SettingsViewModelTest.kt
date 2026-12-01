@@ -1,7 +1,11 @@
 package com.businesspilot.feature.settings
 
+import com.businesspilot.domain.model.AuthState
+import com.businesspilot.domain.model.AuthUser
 import com.businesspilot.domain.model.ReminderTone
+import com.businesspilot.domain.repository.FakeAuthRepository
 import com.businesspilot.domain.repository.FakeSettingsRepository
+import com.businesspilot.domain.repository.FakeUserProfileRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.collect
@@ -22,13 +26,29 @@ class SettingsViewModelTest {
 
     private val testDispatcher = UnconfinedTestDispatcher()
     private lateinit var repository: FakeSettingsRepository
+    private lateinit var userProfileRepository: FakeUserProfileRepository
+    private lateinit var authRepository: FakeAuthRepository
     private lateinit var viewModel: SettingsViewModel
 
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
         repository = FakeSettingsRepository()
-        viewModel = SettingsViewModel(repository)
+        userProfileRepository = FakeUserProfileRepository(
+            com.businesspilot.domain.model.UserProfile(
+                id = "user1",
+                fullName = "John Smith",
+                businessName = "ABC Studio",
+                defaultCurrency = "$ USD",
+                paymentDetails = "UPI: test@upi"
+            )
+        )
+        authRepository = FakeAuthRepository()
+        viewModel = SettingsViewModel(
+            repository = repository,
+            userProfileRepository = userProfileRepository,
+            authRepository = authRepository
+        )
     }
 
     @After
@@ -37,7 +57,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun initialLoad_populatesUiStateFromRepository() = runTest {
+    fun initialLoad_populatesUiStateFromRepositoryAndProfileWithoutFalseUnsavedChanges() = runTest {
         val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
         }
@@ -46,11 +66,47 @@ class SettingsViewModelTest {
         assertFalse(state.isLoading)
         assertEquals("ABC Studio", state.businessName)
         assertEquals("John Smith", state.senderName)
-        assertEquals("john@abcstudio.com", state.senderEmail)
         assertEquals("$ USD", state.defaultCurrencySymbol)
         assertEquals(ReminderTone.PROFESSIONAL, state.defaultReminderTone)
         assertTrue(state.autoAttachSignature)
         assertTrue(state.overdueNotificationEnabled)
+        assertFalse(state.hasUnsavedChanges)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun defaultSenderEmail_fallsBackToAuthenticatedGoogleAccount() = runTest {
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+
+        authRepository.setAuthState(
+            AuthState.Authenticated(
+                AuthUser(
+                    id = "user1",
+                    email = "google.user@example.com",
+                    displayName = "Google User"
+                )
+            )
+        )
+
+        val state = viewModel.uiState.value
+        assertEquals("google.user@example.com", state.senderEmail)
+        assertFalse(state.hasUnsavedChanges)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun togglingOverdueNotification_persistsImmediately() = runTest {
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+
+        viewModel.onOverdueNotificationToggled(false)
+        val state = viewModel.uiState.value
+        assertFalse(state.overdueNotificationEnabled)
         assertFalse(state.hasUnsavedChanges)
 
         collectJob.cancel()
@@ -67,11 +123,6 @@ class SettingsViewModelTest {
         assertTrue(state.hasUnsavedChanges)
         assertEquals("New Studio Name", state.businessName)
 
-        viewModel.onCurrencySelected("€ EUR")
-        state = viewModel.uiState.value
-        assertTrue(state.hasUnsavedChanges)
-        assertEquals("€ EUR", state.defaultCurrencySymbol)
-
         viewModel.onReminderToneSelected(ReminderTone.FIRM)
         state = viewModel.uiState.value
         assertTrue(state.hasUnsavedChanges)
@@ -81,11 +132,6 @@ class SettingsViewModelTest {
         state = viewModel.uiState.value
         assertTrue(state.hasUnsavedChanges)
         assertFalse(state.autoAttachSignature)
-
-        viewModel.onOverdueNotificationToggled(false)
-        state = viewModel.uiState.value
-        assertTrue(state.hasUnsavedChanges)
-        assertFalse(state.overdueNotificationEnabled)
 
         collectJob.cancel()
     }
@@ -97,7 +143,6 @@ class SettingsViewModelTest {
         }
 
         viewModel.onBusinessNameChanged("Updated Studio")
-        viewModel.onCurrencySelected("₹ INR")
 
         viewModel.saveSettings()
 
@@ -105,7 +150,6 @@ class SettingsViewModelTest {
         assertFalse(state.hasUnsavedChanges)
         assertEquals("Settings saved", state.userMessage)
         assertEquals("Updated Studio", state.businessName)
-        assertEquals("₹ INR", state.defaultCurrencySymbol)
 
         collectJob.cancel()
     }

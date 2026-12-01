@@ -19,7 +19,9 @@ class FakeClientRepository : ClientRepository {
                 contactPerson = "John",
                 email = "john@example.com",
                 totalInvoicesCount = 12,
-                formattedOutstandingAmount = "$2,400"
+                formattedOutstandingAmount = "$2,400",
+                phone = "+15550199",
+                outstandingAmount = 2400.0
             ),
             ClientSummary(
                 clientId = "client_pixel",
@@ -27,7 +29,9 @@ class FakeClientRepository : ClientRepository {
                 contactPerson = "Sam Wilson",
                 email = "sam@pixel.com",
                 totalInvoicesCount = 5,
-                formattedOutstandingAmount = "$800"
+                formattedOutstandingAmount = "$800",
+                phone = "+15550198",
+                outstandingAmount = 800.0
             )
         )
     )
@@ -41,7 +45,9 @@ class FakeClientRepository : ClientRepository {
                     contactPerson = "John",
                     email = "john@example.com",
                     totalInvoicesCount = 12,
-                    formattedOutstandingAmount = "$2,400"
+                    formattedOutstandingAmount = "$2,400",
+                    phone = "+15550199",
+                    outstandingAmount = 2400.0
                 ),
                 paymentHistory = listOf(
                     ClientPaymentHistoryItem(
@@ -69,17 +75,17 @@ class FakeClientRepository : ClientRepository {
                 communicationHistory = listOf(
                     CommunicationEvent(
                         eventId = "evt_1",
-                        title = "First reminder sent",
+                        title = "First reminder sent · #101",
                         formattedDate = "Oct 10, 2026"
                     ),
                     CommunicationEvent(
                         eventId = "evt_2",
-                        title = "Second reminder sent",
+                        title = "Second reminder sent · #102",
                         formattedDate = "Oct 17, 2026"
                     ),
                     CommunicationEvent(
                         eventId = "evt_3",
-                        title = "Client replied",
+                        title = "Client replied · #103",
                         formattedDate = "Oct 18, 2026"
                     )
                 )
@@ -96,7 +102,9 @@ class FakeClientRepository : ClientRepository {
                     contactPerson = "John",
                     email = "john@example.com",
                     totalInvoicesCount = 12,
-                    formattedOutstandingAmount = "$2,400"
+                    formattedOutstandingAmount = "$2,400",
+                    phone = "+15550199",
+                    outstandingAmount = 2400.0
                 ),
                 paymentHistory = listOf(
                     ClientPaymentHistoryItem("101", "Invoice #101", "Oct 10, 2026", "$2,400", InvoiceStatus.PAID),
@@ -104,9 +112,9 @@ class FakeClientRepository : ClientRepository {
                     ClientPaymentHistoryItem("103", "Invoice #103", "Oct 28, 2026", "$2,400", InvoiceStatus.OVERDUE)
                 ),
                 communicationHistory = listOf(
-                    CommunicationEvent("evt_1", "First reminder sent", "Oct 10, 2026"),
-                    CommunicationEvent("evt_2", "Second reminder sent", "Oct 17, 2026"),
-                    CommunicationEvent("evt_3", "Client replied", "Oct 18, 2026")
+                    CommunicationEvent("evt_1", "First reminder sent · #101", "Oct 10, 2026"),
+                    CommunicationEvent("evt_2", "Second reminder sent · #102", "Oct 17, 2026"),
+                    CommunicationEvent("evt_3", "Client replied · #103", "Oct 18, 2026")
                 )
             )
         }
@@ -114,5 +122,45 @@ class FakeClientRepository : ClientRepository {
 
     override fun observeClients(): Flow<List<ClientSummary>> {
         return clients
+    }
+
+    override suspend fun addClient(name: String, phone: String, email: String): Result<String> {
+        val newId = "client_${System.currentTimeMillis()}"
+        val newSummary = ClientSummary(
+            clientId = newId,
+            companyName = name,
+            email = email,
+            phone = phone,
+            totalInvoicesCount = 0,
+            formattedOutstandingAmount = "$0",
+            outstandingAmount = 0.0
+        )
+        clients.value = clients.value + newSummary
+        return Result.success(newId)
+    }
+
+    override suspend fun updateClient(
+        clientId: String,
+        companyName: String,
+        phone: String,
+        email: String
+    ): Result<Unit> {
+        clients.value = clients.value.map { client ->
+            if (client.clientId == clientId) {
+                client.copy(companyName = companyName, phone = phone, email = email)
+            } else client
+        }
+        val currentProfile = profiles.value[clientId]
+        if (currentProfile != null) {
+            val updatedSummary = currentProfile.summary.copy(companyName = companyName, phone = phone, email = email)
+            profiles.value = profiles.value + (clientId to currentProfile.copy(summary = updatedSummary))
+        }
+        return Result.success(Unit)
+    }
+
+    override suspend fun deleteClient(clientId: String): Result<Unit> {
+        clients.value = clients.value.filterNot { it.clientId == clientId }
+        profiles.value = profiles.value - clientId
+        return Result.success(Unit)
     }
 }

@@ -12,6 +12,9 @@ interface ClientDao {
     @Query("SELECT * FROM clients ORDER BY companyName ASC")
     fun observeAllClients(): Flow<List<ClientEntity>>
 
+    @Query("SELECT * FROM clients")
+    suspend fun getAllClients(): List<ClientEntity>
+
     @Query("SELECT * FROM clients WHERE clientId = :clientId")
     suspend fun getClientById(clientId: String): ClientEntity?
 
@@ -23,4 +26,10 @@ interface ClientDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertClients(clients: List<ClientEntity>)
+
+    @Query("DELETE FROM clients WHERE clientId = :clientId")
+    suspend fun deleteClientById(clientId: String)
+
+    @Query("DELETE FROM clients")
+    suspend fun deleteAllClients()
 }
